@@ -1,0 +1,47 @@
+@startuml GeoRouting_Diagram
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title GoFuture — Геомаршрутизация пользователей к ближайшему региону (новое — красным)
+
+AddElementTag("new", $bgColor="#c0392b", $fontColor="white", $borderColor="#922b21")
+AddRelTag("route", $lineColor="#c0392b", $textColor="#c0392b", $lineStyle=BoldLine())
+
+Person(user_sea, "Пользователь (SEA)", "Джакарта/Сингапур")
+Person(user_sa, "Пользователь (SA)", "Сан-Паулу/Сантьяго")
+
+Container(geodns, "GeoDNS / Global LB", "Latency-based routing + health checks", "Резолвит домен в ближайший здоровый регион", $tags="new")
+Container(cdn, "Global CDN (Anycast)", "Edge PoP", "Ближайшая точка присутствия, TLS, кеш статики", $tags="new")
+
+System_Boundary(sea_region, "Регион SEA (Singapore)") {
+    Container(sea_gw, "API Gateway SEA", "Kong", "Точка входа региона SEA")
+    Container(sea_svc, "Сервисы SEA", "Microservices", "Booking/Pricing/...")
+}
+System_Boundary(sa_region, "Регион SA (São Paulo)") {
+    Container(sa_gw, "API Gateway SA", "Kong", "Точка входа региона SA")
+    Container(sa_svc, "Сервисы SA", "Microservices", "Booking/Pricing/...")
+}
+
+Rel(user_sea, cdn, "HTTPS-запрос")
+Rel(user_sa, cdn, "HTTPS-запрос")
+Rel(cdn, geodns, "Резолв ближайшего региона", $tags="route")
+
+Rel(geodns, sea_gw, "Маршрут к SEA (низкая задержка)", $tags="route")
+Rel(geodns, sa_gw, "Маршрут к SA (низкая задержка)", $tags="route")
+
+Rel(sea_gw, sea_svc, "Локальная обработка")
+Rel(sa_gw, sa_svc, "Локальная обработка")
+
+' Failover-маршрут при недоступности региона
+Rel(geodns, sa_gw, "Failover из SEA при отказе (health check)", $tags="route")
+
+note right of geodns
+  Логика выбора:
+  1) latency-based / гео близость
+  2) health check региона
+  3) при отказе — следующий ближайший
+     здоровый регион (failover)
+  4) data residency: маршрут в регион
+     юрисдикции пользователя
+end note
+
+@enduml

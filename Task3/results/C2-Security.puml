@@ -1,0 +1,68 @@
+@startuml Container_Diagram_Security
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title GoFuture — C2 с инструментами защиты (новое выделено красным)
+
+' Тег для новых (добавляемых) элементов и связей — красный
+AddElementTag("new", $bgColor="#c0392b", $fontColor="white", $borderColor="#922b21")
+AddRelTag("new", $lineColor="#c0392b", $textColor="#c0392b", $lineStyle=BoldLine())
+
+Person(passenger, "Пассажир", "Заказывает поездки")
+Person(driver, "Водитель", "Принимает заказы")
+Person(sre, "SRE инженер", "Эксплуатация")
+
+System_Ext(attacker, "Внешний трафик / угрозы", "Боты, DDoS, инъекции")
+
+System_Boundary(edge, "Периметр защиты (NEW)") {
+    Container(ddos, "DDoS Protection", "Yandex DDoS / Cloudflare", "Поглощение объёмных атак L3/L4", $tags="new")
+    Container(cdn, "CDN", "Edge cache", "Кеш статики, TLS-терминация на edge", $tags="new")
+    Container(waf, "WAF", "Web Application Firewall", "Фильтрация L7: OWASP Top-10, инъекции, боты", $tags="new")
+}
+
+System_Boundary(go_future, "GoFuture Platform") {
+    Container(fw, "Network Firewall / SG", "Cloud Firewall", "Сегментация сети, only-allow правила", $tags="new")
+    Container(api_gateway, "API Gateway", "Kong", "Аутентификация, rate limiting, маршрутизация")
+    Container(iam, "IAM", "Keycloak", "OAuth2/OIDC, выдача токенов")
+
+    Container(booking_svc, "Booking Service", "Go", "Заказы")
+    Container(pricing_svc, "Pricing Service", "Go", "Цены")
+    Container(payments_svc, "Payments Service", "Python", "Платежи (PCI DSS)")
+    Container(other_svc, "Прочие сервисы", "Driver/Geo/Notification/...", "Доменные сервисы")
+
+    Container(vault, "Secrets Manager", "HashiCorp Vault", "Секреты, ключи, ротация", $tags="new")
+    Container(siem, "IDS/IPS + SIEM", "Falco / Wazuh", "Обнаружение вторжений, аудит безопасности", $tags="new")
+
+    ContainerQueue(kafka, "Apache Kafka", "Event Bus", "Доменные события")
+    ContainerDb(db, "БД сервисов", "PostgreSQL", "Шифрование at-rest")
+}
+
+System_Ext(yandex_pay, "Яндекс Пэй", "Платежи")
+
+' Поток трафика через периметр (новые связи красным)
+Rel(attacker, ddos, "Весь входящий трафик", $tags="new")
+Rel(passenger, cdn, "HTTPS")
+Rel(driver, cdn, "HTTPS")
+Rel(ddos, cdn, "Очищенный трафик", $tags="new")
+Rel(cdn, waf, "HTTPS", $tags="new")
+Rel(waf, api_gateway, "Проверенные запросы", $tags="new")
+Rel(api_gateway, fw, "Через firewall", $tags="new")
+Rel(api_gateway, iam, "Валидация токена", "OIDC")
+
+Rel(fw, booking_svc, "Разрешённый трафик", $tags="new")
+Rel(fw, pricing_svc, "Разрешённый трафик", $tags="new")
+Rel(fw, payments_svc, "Разрешённый трафик", $tags="new")
+Rel(fw, other_svc, "Разрешённый трафик", $tags="new")
+
+' mTLS между сервисами (новое)
+Rel(booking_svc, pricing_svc, "Вызов", "mTLS", $tags="new")
+Rel(booking_svc, kafka, "События")
+Rel(payments_svc, yandex_pay, "Платежи", "TLS")
+Rel(booking_svc, db, "Чтение/запись", "TLS")
+
+' Секреты и аудит (новое)
+Rel(payments_svc, vault, "Получение секретов", $tags="new")
+Rel(booking_svc, vault, "Получение секретов", $tags="new")
+Rel(siem, fw, "Анализ трафика", $tags="new")
+Rel(siem, sre, "Алерты безопасности", $tags="new")
+
+@enduml

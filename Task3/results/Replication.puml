@@ -1,0 +1,61 @@
+@startuml Replication_Diagram
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Deployment.puml
+
+title GoFuture — Схема репликации данных между регионами (новое выделено красным)
+
+AddElementTag("new", $bgColor="#c0392b", $fontColor="white", $borderColor="#922b21")
+AddRelTag("sync", $lineColor="#1e8449", $textColor="#1e8449")
+AddRelTag("async", $lineColor="#c0392b", $textColor="#c0392b", $lineStyle=DashedLine())
+
+' ### SEA macro-region ###
+Deployment_Node(sea, "Юго-Восточная Азия", "Macro-region") {
+    Deployment_Node(sg, "Singapore (primary SEA)", "Region") {
+        Deployment_Node(sg_az, "Multi-AZ", "Zones a/b/c") {
+            ContainerDb(sg_pg, "PostgreSQL Primary (SEA shard)", "RDS", "Владелец данных пользователей SEA")
+            ContainerDb(sg_pg_rep, "Sync Replica", "RDS", "Синхронная реплика в др. AZ")
+            ContainerQueue(sg_kafka, "Kafka Cluster", "RF=3", "События региона SEA")
+        }
+    }
+    Deployment_Node(jkt, "Jakarta (DR для SEA)", "Region") {
+        ContainerDb(jkt_pg, "PostgreSQL Standby", "RDS", "Async standby SEA", $tags="new")
+        ContainerQueue(jkt_kafka, "Kafka Cluster", "RF=3", "Зеркало SEA")
+    }
+}
+
+' ### South America macro-region ###
+Deployment_Node(sa, "Южная Америка", "Macro-region") {
+    Deployment_Node(sp, "São Paulo (primary SA)", "Region") {
+        Deployment_Node(sp_az, "Multi-AZ", "Zones a/b/c") {
+            ContainerDb(sp_pg, "PostgreSQL Primary (SA shard)", "RDS", "Владелец данных пользователей SA")
+            ContainerDb(sp_pg_rep, "Sync Replica", "RDS", "Синхронная реплика в др. AZ")
+            ContainerQueue(sp_kafka, "Kafka Cluster", "RF=3", "События региона SA")
+        }
+    }
+    Deployment_Node(scl, "Santiago (DR для SA)", "Region") {
+        ContainerDb(scl_pg, "PostgreSQL Standby", "RDS", "Async standby SA", $tags="new")
+        ContainerQueue(scl_kafka, "Kafka Cluster", "RF=3", "Зеркало SA")
+    }
+}
+
+' ### Глобальные справочные данные ###
+Deployment_Node(global, "Глобальный слой", "Global") {
+    ContainerDb(global_ref, "Reference / Identity", "Global DB", "Профили, тарифные шаблоны — реплицируются во все регионы read-only")
+}
+
+' Внутри региона — синхронно (RPO≈0)
+Rel(sg_pg, sg_pg_rep, "Synchronous replication (Multi-AZ)", "RPO≈0", $tags="sync")
+Rel(sp_pg, sp_pg_rep, "Synchronous replication (Multi-AZ)", "RPO≈0", $tags="sync")
+
+' Между регионами — асинхронно (DR)
+Rel(sg_pg, jkt_pg, "Async streaming replication (DR)", "RPO ~секунды", $tags="async")
+Rel(sp_pg, scl_pg, "Async streaming replication (DR)", "RPO ~секунды", $tags="async")
+
+' Kafka cross-region
+Rel(sg_kafka, jkt_kafka, "MirrorMaker 2", "async", $tags="async")
+Rel(sp_kafka, scl_kafka, "MirrorMaker 2", "async", $tags="async")
+
+' Глобальные данные read-only во все регионы
+Rel(global_ref, sg_pg, "Read-replica push", $tags="async")
+Rel(global_ref, sp_pg, "Read-replica push", $tags="async")
+
+@enduml

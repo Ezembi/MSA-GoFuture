@@ -1,0 +1,26 @@
+@startuml Onboarding_Flow
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Dynamic.puml
+
+title GoFuture — Поток данных автоматизированного онбординга партнёра (C4 Dynamic)
+
+Person(platform_admin, "Платформенный админ", "Инициирует подключение партнёра")
+
+Container(portal, "Self-service Portal", "Web", "Заявка на онбординг")
+Container(onboarding_svc, "Onboarding Service", "Service", "Оркестрация процесса")
+Container(provisioner, "Provisioner (IaC)", "Terraform/Operator", "Создание ресурсов")
+Container(iam, "IAM / SSO", "Keycloak", "Realm, роли, SSO")
+ContainerDb(tenant_db, "Tenant Data Store", "PostgreSQL + RLS", "Изолированные данные тенанта")
+Container(tenant_registry, "Tenant Registry", "Service", "Конфиг и feature flags")
+Container(monitoring, "Monitoring", "Prometheus/Grafana", "Дашборды тенанта")
+
+Rel(platform_admin, portal, "1. Заявка: партнёр, регион, тариф, фичи")
+Rel(portal, onboarding_svc, "2. Создать тенанта")
+Rel(onboarding_svc, provisioner, "3. Запустить провижининг")
+Rel(provisioner, iam, "4. Создать realm + роли + SSO-конфиг")
+Rel(provisioner, tenant_db, "5. Создать схему/БД + RLS-политику изоляции")
+Rel(provisioner, tenant_registry, "6. Зарегистрировать tenant_id + feature flags")
+Rel(provisioner, monitoring, "7. Создать per-tenant дашборды и алерты")
+Rel(onboarding_svc, onboarding_svc, "8. Smoke-тест и валидация изоляции")
+Rel(onboarding_svc, portal, "9. Активация: выдать SSO-ссылку админу партнёра")
+
+@enduml

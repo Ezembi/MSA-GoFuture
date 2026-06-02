@@ -1,0 +1,111 @@
+@startuml Container_Diagram_ToBe
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title GoFuture — To-Be C2 (микросервисы + обратная совместимость). Красным — изменения относительно As-Is (монолит, C2.puml)
+
+' Красный тег = новое/изменённое относительно монолитной As-Is архитектуры
+AddElementTag("new", $bgColor="#c0392b", $fontColor="white", $borderColor="#922b21")
+AddRelTag("new", $lineColor="#c0392b", $textColor="#c0392b", $lineStyle=BoldLine())
+
+Person(passenger, "Пассажир", "Заказывает поездки")
+Person(driver, "Водитель", "Принимает заказы и получает выплаты")
+Person(manager, "Корпоративный менеджер", "Управляет счетами")
+Person(accountant, "Бухгалтер", "Контролирует выплаты")
+
+System_Boundary(go_future, "GoFuture Platform (To-Be)") {
+
+    ' ### КЛИЕНТСКИЕ ПРИЛОЖЕНИЯ (без изменений контрактов) ###
+    Container(mobile_passenger, "Пассажирское приложение", "iOS/Android/Huawei", "Интерфейс пассажира")
+    Container(mobile_driver, "Водительское приложение", "iOS/Android/Huawei", "Интерфейс водителя")
+    Container(web_portal, "Корпоративный портал", "React/Vue", "Управление заказами B2B")
+
+    ' ### СЛОЙ ОБРАТНОЙ СОВМЕСТИМОСТИ (NEW) ###
+    Container(api_gateway, "API Gateway", "Kong/Nginx", "Единая точка входа, версионирование API, маршрутизация old/new, rate limiting", $tags="new")
+    Container(strangler_facade, "Strangler Facade", "Routing Layer", "Постепенно перенаправляет вызовы со старого монолита на новые сервисы", $tags="new")
+
+    ' ### ОСТАТОК МОНОЛИТА (унаследован из As-Is, сокращается со временем) ###
+    Container(legacy_monolith, "Legacy Monolith", "Django", "Невыделенная бизнес-логика, уменьшается на каждом этапе")
+    ContainerDb(db_legacy, "Legacy DB", "PostgreSQL", "Старая общая БД монолита")
+
+    ' ### ДОМЕННЫЕ СЕРВИСЫ (NEW, по продуктовым командам) ###
+    Container(booking_svc, "Booking Service", "Python/Go", "Жизненный цикл поездки", $tags="new")
+    Container(driver_svc, "Driver Service", "Python/Go", "Профили и статусы водителей", $tags="new")
+    Container(matching_svc, "Matching Service", "Go", "Умное перераспределение, anti-hot-zone dispatch", $tags="new")
+    Container(pricing_svc, "Pricing Service", "Go", "Динамическое ценообразование в реальном времени", $tags="new")
+    Container(payments_svc, "Payments Service", "Python", "Платежи пассажиров", $tags="new")
+    Container(payouts_svc, "Payouts Service", "Python", "Выплаты водителям", $tags="new")
+    Container(geo_svc, "Geography Service", "Go", "Геопоиск и маршрутизация", $tags="new")
+    Container(notification_svc, "Notification Service", "Python", "Уведомления (push)", $tags="new")
+    Container(fraud_svc, "Fraud Service", "Python/ML", "Антифрод", $tags="new")
+    Container(analytics_svc, "Analytics Service", "Spark/Flink", "Реалтайм-аналитика и ML", $tags="new")
+    Container(iam_svc, "Identity & Access (IAM)", "Keycloak", "Единая аутентификация и авторизация", $tags="new")
+
+    ' ### БАЗЫ ДАННЫХ ПО СЕРВИСАМ (NEW, database-per-service) ###
+    ContainerDb(db_booking, "Booking DB", "PostgreSQL", "Данные поездок", $tags="new")
+    ContainerDb(db_driver, "Driver DB", "PostgreSQL", "Данные водителей", $tags="new")
+    ContainerDb(db_pricing, "Pricing Store", "Redis/PostgreSQL", "Ценовые правила и коэффициенты", $tags="new")
+    ContainerDb(db_payments, "Payments DB", "PostgreSQL", "Платежи и выплаты", $tags="new")
+    ContainerDb(db_geo, "Geo Index", "Elasticsearch", "Геоиндекс водителей", $tags="new")
+    ContainerDb(db_analytics, "Analytics DB", "ClickHouse", "Аналитические данные", $tags="new")
+
+    ' ### АСИНХРОННАЯ ШИНА И CDC (NEW: Kafka вместо RabbitMQ) ###
+    ContainerQueue(event_bus, "Event Bus", "Apache Kafka", "Доменные события, интеграция сервисов", $tags="new")
+    Container(cdc, "CDC / Debezium", "Kafka Connect", "Захват изменений из Legacy DB для синхронизации", $tags="new")
+}
+
+' ### ВНЕШНИЕ СИСТЕМЫ ###
+System_Ext(yandex_pay, "Яндекс Пэй", "Платёжный шлюз")
+System_Ext(yandex_maps, "Яндекс Карты", "Картография")
+System_Ext(push_ext, "FCM / APNs / Huawei", "Push-сервисы")
+System_Ext(bank_api, "API Банка", "Банковские выплаты")
+
+' ### КЛИЕНТЫ -> GATEWAY ###
+Rel(passenger, mobile_passenger, "Использует")
+Rel(driver, mobile_driver, "Использует")
+Rel(manager, web_portal, "Использует")
+Rel(accountant, web_portal, "Использует")
+
+Rel(mobile_passenger, api_gateway, "HTTPS/REST", $tags="new")
+Rel(mobile_driver, api_gateway, "HTTPS/REST", $tags="new")
+Rel(web_portal, api_gateway, "HTTPS/REST", $tags="new")
+
+' ### ОБРАТНАЯ СОВМЕСТИМОСТЬ (NEW) ###
+Rel(api_gateway, iam_svc, "Проверка токена", "OAuth2/OIDC", $tags="new")
+Rel(api_gateway, strangler_facade, "Маршрутизация запросов", $tags="new")
+Rel(strangler_facade, legacy_monolith, "Невыделенные функции", "HTTP/REST", $tags="new")
+Rel(strangler_facade, booking_svc, "Выделенные функции", "HTTP/REST", $tags="new")
+Rel(legacy_monolith, db_legacy, "Чтение/запись", "ORM")
+Rel(cdc, db_legacy, "Читает WAL", "logical replication", $tags="new")
+Rel(cdc, event_bus, "Публикует изменения", "Kafka", $tags="new")
+
+' ### СИНХРОННЫЕ ВЫЗОВЫ КРИТИЧНОГО ПУТИ (NEW) ###
+Rel(booking_svc, pricing_svc, "Запрос цены", "gRPC/REST", $tags="new")
+Rel(booking_svc, matching_svc, "Поиск водителя", "gRPC/REST", $tags="new")
+Rel(matching_svc, geo_svc, "Геопоиск", "gRPC", $tags="new")
+Rel(matching_svc, driver_svc, "Статусы водителей", "gRPC", $tags="new")
+Rel(booking_svc, payments_svc, "Инициирует платёж", "REST", $tags="new")
+
+' ### АСИНХРОННЫЕ СОБЫТИЯ (NEW) ###
+Rel(booking_svc, event_bus, "ride.* события", "Kafka", $tags="new")
+Rel(payments_svc, event_bus, "payment.* события", "Kafka", $tags="new")
+Rel(event_bus, payouts_svc, "Триггер выплат", "Kafka", $tags="new")
+Rel(event_bus, notification_svc, "Триггер уведомлений", "Kafka", $tags="new")
+Rel(event_bus, fraud_svc, "Поток для проверки", "Kafka", $tags="new")
+Rel(event_bus, analytics_svc, "Поток событий", "Kafka", $tags="new")
+
+' ### БД ПО СЕРВИСАМ (NEW) ###
+Rel(booking_svc, db_booking, "Чтение/запись", $tags="new")
+Rel(driver_svc, db_driver, "Чтение/запись", $tags="new")
+Rel(pricing_svc, db_pricing, "Чтение/запись", $tags="new")
+Rel(payments_svc, db_payments, "Чтение/запись", $tags="new")
+Rel(payouts_svc, db_payments, "Чтение/запись", $tags="new")
+Rel(geo_svc, db_geo, "Геозапросы", $tags="new")
+Rel(analytics_svc, db_analytics, "Запись/чтение", $tags="new")
+
+' ### ВНЕШНИЕ ИНТЕГРАЦИИ (перенаправлены на новые сервисы) ###
+Rel(payments_svc, yandex_pay, "Платежи", "API", $tags="new")
+Rel(payouts_svc, bank_api, "Выплаты", "API", $tags="new")
+Rel(geo_svc, yandex_maps, "Геоданные", "API", $tags="new")
+Rel(notification_svc, push_ext, "Push", "API", $tags="new")
+
+@enduml

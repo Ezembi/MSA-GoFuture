@@ -1,0 +1,76 @@
+@startuml MultiTenant_Diagram
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title GoFuture — C2 мультитенантной платформы: IAM, изоляция данных, мониторинг. Красным — новое относительно предыдущих решений
+
+' Красный тег = новое/изменённое для мультитенантности относительно предыдущих решений
+AddElementTag("new", $bgColor="#c0392b", $fontColor="white", $borderColor="#922b21")
+AddRelTag("new", $lineColor="#c0392b", $textColor="#c0392b", $lineStyle=BoldLine())
+
+Person(partner_admin, "Админ партнёра", "Управляет своим тенантом")
+Person(partner_user, "Сотрудник партнёра", "Диспетчер/аналитик/финансы")
+Person(platform_admin, "Платформенный админ", "Онбордит партнёров")
+Person(sre, "SRE", "Мониторит окружение")
+
+System_Boundary(platform, "GoFuture Multi-Tenant Platform") {
+
+    ' ### IAM (изменён: realm-на-тенант, мультитенантный RBAC) ###
+    Container(iam, "IAM / SSO", "Keycloak", "OIDC SSO, realms по тенантам, RBAC, tenant_id в токене", $tags="new")
+    Container(api_gateway, "API Gateway", "Kong", "Валидация токена, извлечение tenant_id, маршрутизация")
+
+    ' ### ОНБОРДИНГ (NEW) ###
+    Container(onboarding_svc, "Onboarding Service", "Service", "Автоматизированное подключение партнёров", $tags="new")
+    Container(provisioner, "Provisioner (IaC)", "Terraform/Operator", "Создание ресурсов тенанта", $tags="new")
+    Container(tenant_registry, "Tenant Registry", "Service", "Реестр тенантов, конфиг, feature flags", $tags="new")
+
+    ' ### ДОМЕННЫЕ СЕРВИСЫ (унаследованы, стали tenant-aware) ###
+    Container(booking_svc, "Booking Service", "tenant-aware", "Фильтрация по tenant_id")
+    Container(pricing_svc, "Pricing Service", "tenant-aware", "Кастомные правила цен на тенант")
+    Container(other_svc, "Прочие сервисы", "tenant-aware", "Driver/Geo/Notification/...")
+
+    ' ### ИЗОЛЯЦИЯ ДАННЫХ (NEW) ###
+    ContainerDb(pool_db, "Pool DB (shared)", "PostgreSQL + RLS", "Общая БД с Row-Level Security по tenant_id", $tags="new")
+    ContainerDb(silo_db, "Silo DB (premium)", "PostgreSQL", "Выделенная БД для крупных/регулируемых тенантов", $tags="new")
+
+    ' ### МОНИТОРИНГ (компоненты унаследованы; новое — разрез по tenant_id) ###
+    Container(prometheus, "Prometheus", "Metrics (tenant labels)", "Метрики с меткой tenant_id")
+    Container(grafana, "Grafana", "Per-tenant dashboards", "Дашборды и SLO в разрезе тенанта")
+    Container(loki, "Loki", "Logs (tenant labels)", "Логи с tenant_id")
+    Container(alertmanager, "Alertmanager", "Alerting", "Алерты, в т.ч. noisy-neighbor")
+}
+
+' ### ПОЛЬЗОВАТЕЛИ ###
+Rel(partner_admin, iam, "SSO-вход", "OIDC", $tags="new")
+Rel(partner_user, iam, "SSO-вход", "OIDC", $tags="new")
+Rel(partner_user, api_gateway, "Запросы с токеном")
+Rel(api_gateway, iam, "Валидация токена + роли", $tags="new")
+
+' ### ОНБОРДИНГ (NEW) ###
+Rel(platform_admin, onboarding_svc, "Заявка на тенант", $tags="new")
+Rel(onboarding_svc, provisioner, "Запуск провижининга", $tags="new")
+Rel(provisioner, iam, "Создать realm/роли", $tags="new")
+Rel(provisioner, pool_db, "Создать tenant + RLS-политику", $tags="new")
+Rel(provisioner, silo_db, "Выделить БД (premium)", $tags="new")
+Rel(provisioner, tenant_registry, "Регистрация тенанта + feature flags", $tags="new")
+Rel(tenant_registry, booking_svc, "Конфиг тенанта", $tags="new")
+Rel(tenant_registry, pricing_svc, "Кастомные правила", $tags="new")
+
+' ### РАБОТА СЕРВИСОВ ###
+Rel(api_gateway, booking_svc, "Запрос (tenant_id)", $tags="new")
+Rel(booking_svc, pool_db, "Данные тенанта (RLS)", $tags="new")
+Rel(booking_svc, silo_db, "Premium-тенант", $tags="new")
+Rel(pricing_svc, pool_db, "Данные тенанта (RLS)", $tags="new")
+Rel(other_svc, pool_db, "Данные тенанта (RLS)", $tags="new")
+
+' ### МОНИТОРИНГ ###
+Rel(booking_svc, prometheus, "Метрики + tenant_id", $tags="new")
+Rel(pricing_svc, prometheus, "Метрики + tenant_id", $tags="new")
+Rel(booking_svc, loki, "Логи + tenant_id", $tags="new")
+Rel(prometheus, grafana, "PromQL")
+Rel(loki, grafana, "Логи")
+Rel(prometheus, alertmanager, "Правила алертов")
+Rel(alertmanager, sre, "Уведомления")
+Rel(sre, grafana, "Per-tenant дашборды", $tags="new")
+Rel(partner_admin, grafana, "Дашборд своего тенанта", $tags="new")
+
+@enduml
