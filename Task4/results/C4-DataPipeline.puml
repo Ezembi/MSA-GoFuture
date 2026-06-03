@@ -1,0 +1,92 @@
+@startuml DataPipeline_Diagram
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title GoFuture — Пайплайн данных: микросервисы → ML-платформа → BI. Красным — новое относительно As-Is/Task2 (Kafka, ClickHouse, DataLens, стрим — унаследованы)
+
+' Красный тег = новое/изменённое относительно предыдущих решений
+AddElementTag("new", $bgColor="#c0392b", $fontColor="white", $borderColor="#922b21")
+AddRelTag("new", $lineColor="#c0392b", $textColor="#c0392b", $lineStyle=BoldLine())
+
+Person(analyst, "Аналитик / Менеджер", "Смотрит отчёты")
+Person(ds, "Data Scientist", "Обучает ML-модели")
+
+' ### ИСТОЧНИКИ ###
+System_Boundary(services, "Микросервисы (источники данных)") {
+    Container(booking_svc, "Booking", "Service", "События поездок")
+    Container(pricing_svc, "Pricing", "Service", "Цены")
+    Container(driver_svc, "Driver", "Service", "Геолокация/статусы")
+    Container(payments_svc, "Payments", "Service", "Платежи")
+    ContainerDb(svc_db, "Service DBs", "PostgreSQL", "Состояние сервисов")
+}
+
+System_Boundary(data_platform, "Единая Data-платформа") {
+
+    ' ### СБОР (INGESTION) — Kafka/CDC/стрим унаследованы; Batch ETL — NEW ###
+    ContainerQueue(kafka, "Apache Kafka", "Event Bus", "Доменные события (реалтайм)")
+    Container(cdc, "Debezium CDC", "Kafka Connect", "Захват изменений из БД сервисов")
+    Container(stream_proc, "Flink / Spark Streaming", "Stream", "Реалтайм-обработка и обогащение")
+    Container(batch_etl, "Spark Batch ETL", "Batch", "Пакетные трансформации", $tags="new")
+
+    ' ### КОНТРОЛЬ КАЧЕСТВА (DQ Gate — NEW; Schema Registry — из Task2) ###
+    Container(dq, "Data Quality Gate", "Great Expectations", "Валидация на входе: схема, полнота, диапазоны", $tags="new")
+    Container(schema_reg, "Schema Registry", "Avro", "Контракты данных и совместимость")
+
+    ' ### ХРАНИЛИЩЕ (Lake/Lakehouse — NEW; DWH ClickHouse — из As-Is) ###
+    ContainerDb(lake_raw, "Data Lake — Raw", "Object Storage", "Сырые данные (bronze)", $tags="new")
+    ContainerDb(lake_curated, "Lakehouse — Curated", "Iceberg/Parquet", "Очищенные данные (silver/gold)", $tags="new")
+    ContainerDb(dwh, "DWH", "ClickHouse", "Витрины для аналитики")
+
+    ' ### FEATURE STORE + ML (NEW) ###
+    ContainerDb(feature_store, "Feature Store", "Feast", "Online/Offline признаки для ML", $tags="new")
+    Container(ml_train, "ML Training", "Kubeflow/MLflow", "Обучение моделей + Model Registry", $tags="new")
+    Container(ml_serving, "ML Serving", "Inference API", "Динамическая цена, прогноз спроса, антифрод", $tags="new")
+
+    ' ### ОРКЕСТРАЦИЯ И GOVERNANCE (NEW) ###
+    Container(airflow, "Airflow", "Orchestration", "Пайплайны batch/ML по расписанию", $tags="new")
+    Container(lineage, "Data Catalog / Lineage", "DataHub", "Каталог, происхождение, governance", $tags="new")
+}
+
+System_Boundary(bi, "BI-инструменты") {
+    Container(datalens, "DataLens", "BI Tool", "Дашборды и отчёты")
+}
+
+' ### ПОТОКИ: ИСТОЧНИКИ → KAFKA/CDC ###
+Rel(booking_svc, kafka, "События", "produce")
+Rel(pricing_svc, kafka, "События", "produce")
+Rel(driver_svc, kafka, "События", "produce")
+Rel(payments_svc, kafka, "События", "produce")
+Rel(cdc, svc_db, "Читает WAL")
+Rel(cdc, kafka, "Изменения БД", "produce")
+Rel(kafka, schema_reg, "Валидация схем")
+
+' ### KAFKA → ОБРАБОТКА → КАЧЕСТВО → ХРАНИЛИЩЕ ###
+Rel(kafka, stream_proc, "consume", "реалтайм")
+Rel(stream_proc, dq, "Проверка качества", $tags="new")
+Rel(stream_proc, lake_raw, "Сырые данные", $tags="new")
+Rel(dq, lake_curated, "Прошедшие проверку", $tags="new")
+Rel(lake_raw, batch_etl, "Пакетная обработка", $tags="new")
+Rel(batch_etl, dq, "Проверка качества", $tags="new")
+Rel(batch_etl, lake_curated, "Очищенные данные", $tags="new")
+Rel(lake_curated, dwh, "Загрузка витрин", $tags="new")
+
+' ### ML (NEW) ###
+Rel(lake_curated, feature_store, "Offline-признаки", $tags="new")
+Rel(stream_proc, feature_store, "Online-признаки (реалтайм)", $tags="new")
+Rel(feature_store, ml_train, "Обучающие выборки", $tags="new")
+Rel(ds, ml_train, "Эксперименты", $tags="new")
+Rel(ml_train, ml_serving, "Деплой модели", "Model Registry", $tags="new")
+Rel(feature_store, ml_serving, "Online-признаки", $tags="new")
+Rel(ml_serving, pricing_svc, "Цена/коэффициент", "API", $tags="new")
+Rel(ml_serving, payments_svc, "Скор фрода", "API", $tags="new")
+
+' ### BI (унаследовано из As-Is) ###
+Rel(dwh, datalens, "SQL")
+Rel(datalens, analyst, "Дашборды")
+
+' ### ОРКЕСТРАЦИЯ И LINEAGE (NEW) ###
+Rel(airflow, batch_etl, "Запуск пайплайнов", $tags="new")
+Rel(airflow, ml_train, "Запуск обучения", $tags="new")
+Rel(lineage, lake_curated, "Каталогизация/lineage", $tags="new")
+Rel(lineage, dwh, "Каталогизация/lineage", $tags="new")
+
+@enduml

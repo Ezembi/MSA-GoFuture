@@ -1,0 +1,52 @@
+@startuml Failover_Diagram
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Deployment.puml
+
+title GoFuture — Аварийное переключение (failover): точки отказа и механизмы (красным)
+
+AddElementTag("spof", $bgColor="#c0392b", $fontColor="white", $borderColor="#922b21")
+AddElementTag("healthy", $bgColor="#1e8449", $fontColor="white")
+AddRelTag("failover", $lineColor="#c0392b", $textColor="#c0392b", $lineStyle=BoldLine())
+AddRelTag("normal", $lineColor="#2c3e50", $textColor="#2c3e50")
+
+Deployment_Node(dns, "Global Routing", "GeoDNS + Health Checks") {
+    Container(hc, "Health Checker", "Probes", "Активные проверки регионов/сервисов, триггер failover")
+}
+
+Deployment_Node(primary, "Регион SEA — Singapore (ACTIVE)", "Primary") {
+    Container(gw1, "API Gateway", "Точка отказа", "Балансировка, автоскейл ≥2 инстансов")
+    Container(svc1, "Сервисы (k8s)", "Точка отказа", "Поды реплицированы, liveness/readiness")
+    ContainerDb(db1, "PostgreSQL Primary", "Точка отказа", "Multi-AZ sync replica", $tags="spof")
+    ContainerQueue(kafka1, "Kafka", "Точка отказа", "RF=3, min.insync=2")
+}
+
+Deployment_Node(dr, "Регион Jakarta (STANDBY / DR)", "Paired") {
+    Container(gw2, "API Gateway", "Standby", "Готов принять трафик", $tags="healthy")
+    Container(svc2, "Сервисы (k8s)", "Standby", "Тёплый резерв", $tags="healthy")
+    ContainerDb(db2, "PostgreSQL Standby", "Promote-кандидат", "Async-реплика, авто-promote", $tags="healthy")
+    ContainerQueue(kafka2, "Kafka (mirror)", "Standby", "MirrorMaker 2", $tags="healthy")
+}
+
+' Нормальный режим
+Rel(hc, gw1, "Здоров → весь трафик", $tags="normal")
+Rel(gw1, svc1, "Запросы")
+Rel(svc1, db1, "Чтение/запись")
+Rel(svc1, kafka1, "События")
+
+' Репликация в DR
+Rel(db1, db2, "Async replication", $tags="normal")
+Rel(kafka1, kafka2, "MirrorMaker 2", $tags="normal")
+
+' Механизмы переключения
+Rel(hc, gw2, "При отказе primary → переключение трафика (DNS failover)", $tags="failover")
+Rel(db2, db2, "Auto-promote standby → primary", $tags="failover")
+Rel(gw2, svc2, "Активация резерва", $tags="failover")
+Rel(svc2, db2, "Чтение/запись после promote", $tags="failover")
+
+note bottom of dr
+  RTO ≤ 5 мин, RPO ~секунды.
+  Механизмы: health-check + DNS failover,
+  auto-promote реплики, тёплый k8s-резерв,
+  circuit breaker и retry на клиентах.
+end note
+
+@enduml

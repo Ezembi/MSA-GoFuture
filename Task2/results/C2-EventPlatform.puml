@@ -1,0 +1,101 @@
+@startuml Container_Diagram_EventPlatform
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title GoFuture — To-Be C2: Событийная платформа + мониторинг. Красным — изменения относительно Task1 (C2-ToBe)
+
+' Красный тег = новое/изменённое относительно Task1
+AddElementTag("new", $bgColor="#c0392b", $fontColor="white", $borderColor="#922b21")
+AddRelTag("new", $lineColor="#c0392b", $textColor="#c0392b", $lineStyle=BoldLine())
+
+Person(passenger, "Пассажир", "Заказывает поездки")
+Person(driver, "Водитель", "Шлёт геолокацию, принимает заказы")
+Person(sre, "SRE инженер", "Следит за платформой")
+
+System_Boundary(go_future, "GoFuture Event-Driven Platform") {
+
+    ' ### СЕРВИСЫ-ПРОДЮСЕРЫ/ПОТРЕБИТЕЛИ ###
+    Container(booking_svc, "Booking Service", "Go/Python", "Издаёт BookingCreated, BookingCancelled")
+    Container(driver_svc, "Driver Service", "Go", "Издаёт DriverLocationUpdated, DriverStatusChanged")
+    Container(pricing_svc, "Pricing Service", "Go", "Реалтайм-цена, издаёт PriceCalculated")
+    Container(matching_svc, "Matching Service", "Go", "Подбор водителя, издаёт DriverAssigned")
+    Container(payments_svc, "Payments Service", "Python", "Издаёт PaymentAuthorized/Failed")
+    Container(payouts_svc, "Payouts Service", "Python", "Потребляет события поездки, шлёт выплаты")
+    Container(notification_svc, "Notification Service", "Python", "Потребитель событий → push")
+    Container(fraud_svc, "Fraud Service", "Python/ML", "Потоковый антифрод")
+
+    ' ### ОРКЕСТРАТОР SAGA (NEW) ###
+    Container(saga_orch, "Ride Saga Orchestrator", "Go", "Оркестрирует сагу заказа: цена→подбор→оплата, шлёт компенсации", $tags="new")
+
+    ' ### ШИНА СОБЫТИЙ (Kafka — из Task1; Schema Registry — NEW) ###
+    ContainerQueue(kafka, "Apache Kafka", "Event Bus", "Топики с партиционированием по регионам, RF=3, acks=all")
+    Container(schema_registry, "Schema Registry", "Confluent/Avro", "Версионирование схем событий, контроль совместимости", $tags="new")
+    Container(kafka_connect, "Kafka Connect / Debezium", "CDC", "Transactional Outbox → Kafka")
+
+    ' ### ПОТОКОВАЯ ОБРАБОТКА (Flink/DLQ — NEW) ###
+    Container(flink, "Flink / Kafka Streams", "Stream Processing", "Агрегация спроса, anti-hot-zone, обогащение событий, EOS", $tags="new")
+    ContainerDb(clickhouse, "ClickHouse", "Analytics DB", "Реалтайм-аналитика")
+    ContainerDb(dlq, "Dead Letter Topics", "Kafka", "Необработанные/ядовитые сообщения", $tags="new")
+
+    ' ### МОНИТОРИНГ И OBSERVABILITY (OTel/Tempo/Exporter — NEW; Prometheus/Grafana/Loki/Alertmanager — из As-Is) ###
+    Container(otel, "OpenTelemetry Collector", "Telemetry", "Сбор метрик/трейсов/логов от сервисов", $tags="new")
+    Container(kafka_exporter, "Kafka/JMX Exporter + Burrow", "Exporters", "Метрики брокеров и consumer lag", $tags="new")
+    Container(prometheus, "Prometheus", "Metrics", "Хранение и алертинг по метрикам")
+    Container(tempo, "Tempo / Jaeger", "Tracing", "Распределённая трассировка", $tags="new")
+    Container(loki, "Loki", "Logs", "Централизованные логи")
+    Container(grafana, "Grafana", "Dashboards", "Единые дашборды и SLO")
+    Container(alertmanager, "Alertmanager", "Alerting", "Маршрутизация алертов")
+}
+
+System_Ext(push_ext, "FCM / APNs / Huawei", "Push")
+System_Ext(yandex_pay, "Яндекс Пэй", "Платежи")
+
+' ### КЛИЕНТЫ ###
+Rel(passenger, booking_svc, "Заказ поездки", "REST")
+Rel(driver, driver_svc, "Геолокация", "WebSocket/REST")
+
+' ### ПРОДЮСЕРЫ -> KAFKA (через Outbox/Debezium) ###
+Rel(booking_svc, kafka_connect, "Outbox")
+Rel(driver_svc, kafka, "DriverLocationUpdated", "produce")
+Rel(payments_svc, kafka_connect, "Outbox")
+Rel(kafka_connect, kafka, "Публикует события", "produce")
+Rel(pricing_svc, kafka, "PriceCalculated", "produce")
+Rel(matching_svc, kafka, "DriverAssigned", "produce")
+
+Rel(booking_svc, schema_registry, "Регистрация схем", "Avro", $tags="new")
+Rel(kafka, schema_registry, "Валидация схем", $tags="new")
+
+' ### SAGA (NEW) ###
+Rel(saga_orch, kafka, "Команды/события саги", "produce/consume", $tags="new")
+Rel(kafka, saga_orch, "BookingCreated, PriceCalculated, PaymentAuthorized", $tags="new")
+Rel(saga_orch, pricing_svc, "Запрос цены / компенсация", $tags="new")
+Rel(saga_orch, matching_svc, "Подбор / отмена", $tags="new")
+Rel(saga_orch, payments_svc, "Авторизация / возврат", $tags="new")
+Rel(payments_svc, yandex_pay, "Платёж", "API")
+
+' ### ПОТРЕБИТЕЛИ (Flink/DLQ — NEW) ###
+Rel(kafka, flink, "consume", "EOS", $tags="new")
+Rel(flink, clickhouse, "Запись агрегатов", $tags="new")
+Rel(flink, kafka, "Обогащённые события", "produce", $tags="new")
+Rel(kafka, payouts_svc, "consume")
+Rel(kafka, notification_svc, "consume")
+Rel(kafka, fraud_svc, "consume")
+Rel(notification_svc, push_ext, "Push", "API")
+Rel(kafka, dlq, "Сбойные сообщения", $tags="new")
+
+' ### МОНИТОРИНГ (трассировка/телеметрия — NEW) ###
+Rel(booking_svc, otel, "metrics/traces/logs", "OTLP", $tags="new")
+Rel(saga_orch, otel, "metrics/traces", "OTLP", $tags="new")
+Rel(flink, otel, "metrics/traces", "OTLP", $tags="new")
+Rel(kafka, kafka_exporter, "JMX / offsets", $tags="new")
+Rel(otel, prometheus, "metrics", $tags="new")
+Rel(otel, tempo, "traces", $tags="new")
+Rel(otel, loki, "logs", $tags="new")
+Rel(kafka_exporter, prometheus, "scrape", $tags="new")
+Rel(prometheus, grafana, "PromQL")
+Rel(tempo, grafana, "traces")
+Rel(loki, grafana, "logs")
+Rel(prometheus, alertmanager, "alert rules")
+Rel(alertmanager, sre, "Уведомления", "Email/Slack/Pager")
+Rel(sre, grafana, "Смотрит дашборды/SLO")
+
+@enduml
